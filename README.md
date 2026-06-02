@@ -60,3 +60,4 @@ Servos require external power!
 ## Author
 
 Angelina
+Inspired by a YouTube channel Eben Kouao
