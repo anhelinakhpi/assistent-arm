@@ -3,10 +3,9 @@
 
 #define I2CAdd 0x40
 
-// создаём объект
 HCPCA9685 pwm(I2CAdd);
 
-// ----------- ПРОТОТИПЫ ФУНКЦИЙ (ВАЖНО!) -----------
+// ----------- ПРОТОТИПЫ -----------
 void baseRotateLeft();
 void baseRotateRight();
 void shoulderServoForward();
@@ -20,33 +19,44 @@ void wristServoCCW();
 void gripperServoForward();
 void gripperServoBackward();
 
-// ----------- НАСТРОЙКИ -----------
-
-char state = 0;
-
-const int dirPin = 3;
+// ----------- ПИНЫ ШАГОВОГО МОТОРА -----------
+const int dirPin  = 3;
 const int stepPin = 4;
 
-int servo_pos = 100;
+// ----------- ПОЗИЦИИ СЕРВОПРИВОДОВ (каждый отдельно!) -----------
+//   Канал 0 = локоть (elbow)
+//   Канал 2 = плечо  (shoulder)
+//   Канал 4 = запястье вращение (wrist rotate)
+//   Канал 5 = захват  (gripper)
+//   Канал 8 = запястье наклон (wrist tilt)
+
+int pos_elbow    = 240;   // канал 0  (середина диапазона)
+int pos_shoulder = 240;   // канал 2
+int pos_wristRot = 240;   // канал 4
+int pos_gripper  = 240;   // канал 5
+int pos_wristTlt = 240;   // канал 8
+
+// Ограничения: 0..480 это полный диапазон библиотеки
+const int POS_MIN = 0;
+const int POS_MAX = 480;
+const int STEP    = 10;
 
 // ----------- SETUP -----------
-
 void setup() {
   pinMode(stepPin, OUTPUT);
-  pinMode(dirPin, OUTPUT);
+  pinMode(dirPin,  OUTPUT);
 
   pwm.Init(SERVO_MODE);
   pwm.Sleep(false);
 
   Serial.begin(4800);
+  Serial.println("Ready! Keys: r/t=base, y/u=shoulder, f/g=elbow, h/j=wrist, v/b=rotate, n/m=gripper");
 }
 
 // ----------- LOOP -----------
-
 void loop() {
-
   if (Serial.available() > 0) {
-    state = Serial.read();
+    char state = Serial.read();
 
     if (state == 'r') baseRotateLeft();
     if (state == 't') baseRotateRight();
@@ -68,76 +78,98 @@ void loop() {
   }
 }
 
-// ----------- ФУНКЦИИ -----------
+// ----------- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ -----------
+// Ограничивает значение в пределах [POS_MIN, POS_MAX]
+int clamp(int val) {
+  if (val < POS_MIN) return POS_MIN;
+  if (val > POS_MAX) return POS_MAX;
+  return val;
+}
 
+// ----------- ШАГОВЫЙ МОТОР (основание) -----------
 void baseRotateLeft() {
   digitalWrite(dirPin, HIGH);
-
   for (int i = 0; i < 100; i++) {
     digitalWrite(stepPin, HIGH);
     delayMicroseconds(4000);
     digitalWrite(stepPin, LOW);
     delayMicroseconds(4000);
   }
+  Serial.println("Base <- LEFT");
 }
 
 void baseRotateRight() {
   digitalWrite(dirPin, LOW);
-
   for (int i = 0; i < 100; i++) {
     digitalWrite(stepPin, HIGH);
     delayMicroseconds(4000);
     digitalWrite(stepPin, LOW);
     delayMicroseconds(4000);
   }
+  Serial.println("Base -> RIGHT");
 }
 
+// ----------- ПЛЕЧО (канал 2) -----------
 void shoulderServoForward() {
-  servo_pos += 10;
-  pwm.Servo(2, servo_pos);
+  pos_shoulder = clamp(pos_shoulder + STEP);
+  pwm.Servo(2, pos_shoulder);
+  Serial.print("Shoulder: "); Serial.println(pos_shoulder);
 }
 
 void shoulderServoBackward() {
-  servo_pos -= 10;
-  pwm.Servo(2, servo_pos);
+  pos_shoulder = clamp(pos_shoulder - STEP);
+  pwm.Servo(2, pos_shoulder);
+  Serial.print("Shoulder: "); Serial.println(pos_shoulder);
 }
 
+// ----------- ЛОКОТЬ (канал 0) -----------
 void elbowServoForward() {
-  servo_pos += 10;
-  pwm.Servo(0, servo_pos);
+  pos_elbow = clamp(pos_elbow + STEP);
+  pwm.Servo(0, pos_elbow);
+  Serial.print("Elbow: "); Serial.println(pos_elbow);
 }
 
 void elbowServoBackward() {
-  servo_pos -= 10;
-  pwm.Servo(0, servo_pos);
+  pos_elbow = clamp(pos_elbow - STEP);
+  pwm.Servo(0, pos_elbow);
+  Serial.print("Elbow: "); Serial.println(pos_elbow);
 }
 
+// ----------- ЗАПЯСТЬЕ НАКЛОН (канал 8) -----------
 void wristServo1Forward() {
-  servo_pos += 10;
-  pwm.Servo(8, servo_pos);
+  pos_wristTlt = clamp(pos_wristTlt + STEP);
+  pwm.Servo(8, pos_wristTlt);
+  Serial.print("Wrist tilt: "); Serial.println(pos_wristTlt);
 }
 
 void wristServo1Backward() {
-  servo_pos -= 10;
-  pwm.Servo(8, servo_pos);
+  pos_wristTlt = clamp(pos_wristTlt - STEP);
+  pwm.Servo(8, pos_wristTlt);
+  Serial.print("Wrist tilt: "); Serial.println(pos_wristTlt);
 }
 
+// ----------- ЗАПЯСТЬЕ ВРАЩЕНИЕ (канал 4) -----------
 void wristServoCW() {
-  servo_pos += 10;
-  pwm.Servo(4, servo_pos);
+  pos_wristRot = clamp(pos_wristRot + STEP);
+  pwm.Servo(4, pos_wristRot);
+  Serial.print("Wrist rot: "); Serial.println(pos_wristRot);
 }
 
 void wristServoCCW() {
-  servo_pos -= 10;
-  pwm.Servo(4, servo_pos);
+  pos_wristRot = clamp(pos_wristRot - STEP);
+  pwm.Servo(4, pos_wristRot);
+  Serial.print("Wrist rot: "); Serial.println(pos_wristRot);
 }
 
+// ----------- ЗАХВАТ (канал 5) -----------
 void gripperServoForward() {
-  servo_pos += 10;
-  pwm.Servo(5, servo_pos);
+  pos_gripper = clamp(pos_gripper + STEP);
+  pwm.Servo(5, pos_gripper);
+  Serial.print("Gripper: "); Serial.println(pos_gripper);
 }
 
 void gripperServoBackward() {
-  servo_pos -= 10;
-  pwm.Servo(5, servo_pos);
+  pos_gripper = clamp(pos_gripper - STEP);
+  pwm.Servo(5, pos_gripper);
+  Serial.print("Gripper: "); Serial.println(pos_gripper);
 }
