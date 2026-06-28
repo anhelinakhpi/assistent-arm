@@ -2,174 +2,200 @@
 #include "HCPCA9685.h"
 
 #define I2CAdd 0x40
-
 HCPCA9685 pwm(I2CAdd);
-
-// ----------- ПРОТОТИПЫ -----------
-void baseRotateLeft();
-void baseRotateRight();
-void shoulderServoForward();
-void shoulderServoBackward();
-void elbowServoForward();
-void elbowServoBackward();
-void wristServo1Forward();
-void wristServo1Backward();
-void wristServoCW();
-void wristServoCCW();
-void gripperServoForward();
-void gripperServoBackward();
 
 // ----------- ПИНЫ ШАГОВОГО МОТОРА -----------
 const int dirPin  = 3;
 const int stepPin = 4;
 
-// ----------- ПОЗИЦИИ СЕРВОПРИВОДОВ (каждый отдельно!) -----------
-//   Канал 0 = локоть (elbow)
-//   Канал 2 = плечо  (shoulder)
-//   Канал 4 = запястье вращение (wrist rotate)
-//   Канал 5 = захват  (gripper)
-//   Канал 8 = запястье наклон (wrist tilt)
-
-int pos_elbow    = 240;   // канал 0  (середина диапазона)
-int pos_shoulder = 240;   // канал 2
-int pos_wristRot = 240;   // канал 4
-int pos_gripper  = 240;   // канал 5
-int pos_wristTlt = 240;   // канал 8
-
-// Ограничения: 0..480 это полный диапазон библиотеки
+// ----------- НАСТРОЙКА ПЛАВНОСТИ -----------
 const int POS_MIN = 0;
 const int POS_MAX = 480;
-const int STEP    = 10;
+const int STEP = 30; // шаг за одно нажатие клавиши
+const int SMOOTH_STEP = 1; // размер микро-шага (меньше = плавнее)
+const int SMOOTH_MS = 12; // пауза между микро-шагами в мс
+
+// ----------- СТРУКТУРА СУСТАВА -----------
+struct Joint {
+  byte channel;
+  int current;
+  int target;
+  const char* name;
+};
+
+// ----------- СУСТАВЫ -----------
+// канал текущая цель имя
+Joint shoulder = {2, 240, 240, "S"};
+Joint elbow = {0, 240, 240, "E"};
+Joint wristTlt = {8, 240, 240, "WT"};
+Joint wristRot = {4, 240, 240, "WR"};
+Joint gripper = {5, 240, 240, "G"};
+
+unsigned long lastStepTime = 0;
+
+// ----------- СТРУКТУРА ПОЗЫ -----------
+struct Pose {
+  int shoulder;
+  int elbow;
+  int wristTlt;
+  int wristRot;
+  int gripper;
+};
+
+// =============================================================
+//   ПОЗЫ — заполни сама после калибровки!
+//   Как найти числа:
+//     1. Запусти Serial Monitor
+//     2. Клавишами доведи руку в нужное положение
+//     3. Нажми пробел — увидишь текущие числа
+//     4. Скопируй их сюда
+// =============================================================
+
+// ----------- S E WT WR G -----------
+Pose HOME = {240, 240, 240, 240, 240}; //нейтраль (default)
+Pose POSE1 = {240, 240, 240, 240, 240}; //=== поза 1 - замени числа!!! ===
+Pose POSE2 = {240, 240, 240, 240, 240}; //=== поза 2 - замени числа!!! ===
+Pose POSE3 = {240, 240, 240, 240, 240}; //=== поза 3 - замени числа!!! ===
+Pose POSE4 = {240, 240, 240, 240, 240}; //=== поза 4 - замени числа!!! ===
+
+// =============================================================
+
+// ----------- ВСПОМОГАТЕЛЬНЫЕ -----------
+int clamp(int val) {
+  return val < POS_MIN ? POS_MIN : (val > POS_MAX ? POS_MAX : val);
+}
+
+void setTarget(Joint &j, int delta) {
+  j.target = clamp(j.target + delta);
+}
+
+// ----------- ПРИМЕНИТЬ ПОЗУ -----------
+void goToPose(Pose p) {
+  shoulder.target = clamp(p.shoulder);
+  elbow.target = clamp(p.elbow);
+  wristTlt.target = clamp(p.wristTlt);
+  wristRot.target = clamp(p.wristRot);
+  gripper.target = clamp(p.gripper);
+}
+
+// ----------- ВЫВОД ТЕКУЩЕЙ ПОЗИЦИИ -----------
+void printCurrentPose() {
+  Serial.println("--- current position ---");
+  Serial.print(" S:"); Serial.print(shoulder.current);
+  Serial.print(" E:"); Serial.print(elbow.current);
+  Serial.print(" WT:"); Serial.print(wristTlt.current);
+  Serial.print(" WR:"); Serial.print(wristRot.current);
+  Serial.print(" G:"); Serial.println(gripper.current);
+  Serial.println(" (скопируй в нужную Pose!!!)");
+}
+
+// ----------- ОБНОВЛЕНИЕ ОДНОГО СУСТАВА -----------
+bool updateJoint(Joint &j) {
+  if (j.current == j.target) return false;
+
+  if (j.current < j.target) j.current = min(j.current + SMOOTH_STEP, j.target);
+  else j.current = max(j.current - SMOOTH_STEP, j.target);
+
+  pwm.Servo(j.channel, j.current);
+  return true;
+}
 
 // ----------- SETUP -----------
 void setup() {
   pinMode(stepPin, OUTPUT);
-  pinMode(dirPin,  OUTPUT);
+  pinMode(dirPin, OUTPUT);
 
   pwm.Init(SERVO_MODE);
   pwm.Sleep(false);
 
   Serial.begin(4800);
-  Serial.println("Ready! Keys: r/t=base, y/u=shoulder, f/g=elbow, h/j=wrist, v/b=rotate, n/m=gripper");
+
+  // При включении едем в HOME — рука должна стоять там же физически!
+  goToPose(HOME);
+
+  Serial.println("=== DUMM-E is ready! ===");
+  Serial.println("");
+  Serial.println("-- КАЛИБРОВКА (найти позиции) --");
+  Serial.println(" y/u = shoulder f/g = elbow");
+  Serial.println(" h/j = wristTlt v/b = wristRot");
+  Serial.println(" n/m = gripper r/t = base");
+  Serial.println("");
+  Serial.println("-- ПОЗЫ --");
+  Serial.println(" 1=HOME 2=POSE1 3=POSE2 4=POSE3 5=POSE4");
 }
 
 // ----------- LOOP -----------
 void loop() {
+
+  //1. Читаем команду
   if (Serial.available() > 0) {
-    char state = Serial.read();
+    char cmd = Serial.read();
+    
+    //--- калибровка клавишами ---
+    if (cmd == 'y') setTarget(shoulder, +STEP);
+    if (cmd == 'u') setTarget(shoulder, -STEP);
 
-    if (state == 'r') baseRotateLeft();
-    if (state == 't') baseRotateRight();
+    if (cmd == 'f') setTarget(elbow, +STEP);
+    if (cmd == 'g') setTarget(elbow, -STEP);
+    
+    if (cmd == 'h') setTarget(wristTlt, +STEP);
+    if (cmd == 'j') setTarget(wristTlt, -STEP);
 
-    if (state == 'y') shoulderServoForward();
-    if (state == 'u') shoulderServoBackward();
+    if (cmd == 'v') setTarget(wristRot, +STEP);
+    if (cmd == 'b') setTarget(wristRot, -STEP);
 
-    if (state == 'f') elbowServoForward();
-    if (state == 'g') elbowServoBackward();
+    if (cmd == 'n') setTarget(gripper, +STEP);
+    if (cmd == 'm') setTarget(gripper, -STEP);
 
-    if (state == 'h') wristServo1Backward();
-    if (state == 'j') wristServo1Forward();
+    //--- основание ---
+    if (cmd == 'r') {
+      digitalWrite(dirPin, HIGH);
+      for (int i = 0; i < 100; i++) {
+        digitalWrite(stepPin, HIGH); delayMicroseconds(4000);
+        digitalWrite(stepPin, LOW);  delayMicroseconds(4000);
+      }
+      Serial.println("Base <- LEFT");
+    }
 
-    if (state == 'v') wristServoCW();
-    if (state == 'b') wristServoCCW();
+    if (cmd == 't') {
+      digitalWrite(dirPin, LOW);
+      for (int i = 0; i < 100; i++) {
+        digitalWrite(stepPin, HIGH); delayMicroseconds(4000);
+        digitalWrite(stepPin, LOW);  delayMicroseconds(4000);
+      }
+      Serial.println("Base -> RIGHT");
+    }
 
-    if (state == 'n') gripperServoBackward();
-    if (state == 'm') gripperServoForward();
+    // --- показать позицию (для калибровки) ---
+    if (cmd == ' ') printCurrentPose();
+ 
+    // --- позы ---
+    if (cmd == '1') { goToPose(HOME);  Serial.println("-> HOME");  }
+    if (cmd == '2') { goToPose(POSE1); Serial.println("-> POSE1"); }
+    if (cmd == '3') { goToPose(POSE2); Serial.println("-> POSE2"); }
+    if (cmd == '4') { goToPose(POSE3); Serial.println("-> POSE3"); }
+    if (cmd == '5') { goToPose(POSE4); Serial.println("-> POSE4"); }
   }
-}
+ 
+  // 2. Каждые SMOOTH_MS мс — двигаем все суставы на один микро-шаг
+  unsigned long now = millis();
+  if (now - lastStepTime >= SMOOTH_MS) {
+    lastStepTime = now;
+ 
+    bool moving = false;
+    moving |= updateJoint(shoulder);
+    moving |= updateJoint(elbow);
+    moving |= updateJoint(wristTlt);
+    moving |= updateJoint(wristRot);
+    moving |= updateJoint(gripper);
 
-// ----------- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ -----------
-// Ограничивает значение в пределах [POS_MIN, POS_MAX]
-int clamp(int val) {
-  if (val < POS_MIN) return POS_MIN;
-  if (val > POS_MAX) return POS_MAX;
-  return val;
-}
-
-// ----------- ШАГОВЫЙ МОТОР (основание) -----------
-void baseRotateLeft() {
-  digitalWrite(dirPin, HIGH);
-  for (int i = 0; i < 100; i++) {
-    digitalWrite(stepPin, HIGH);
-    delayMicroseconds(4000);
-    digitalWrite(stepPin, LOW);
-    delayMicroseconds(4000);
+    // Печатаем позиции только пока движемся
+    if (moving) {
+      Serial.print("S:"); Serial.print(shoulder.current);
+      Serial.print(" E:"); Serial.print(elbow.current);
+      Serial.print(" WT:"); Serial.print(wristTlt.current);
+      Serial.print(" WR:"); Serial.print(wristRot.current);
+      Serial.print(" G:"); Serial.println(gripper.current);
+    }
   }
-  Serial.println("Base <- LEFT");
-}
-
-void baseRotateRight() {
-  digitalWrite(dirPin, LOW);
-  for (int i = 0; i < 100; i++) {
-    digitalWrite(stepPin, HIGH);
-    delayMicroseconds(4000);
-    digitalWrite(stepPin, LOW);
-    delayMicroseconds(4000);
-  }
-  Serial.println("Base -> RIGHT");
-}
-
-// ----------- ПЛЕЧО (канал 2) -----------
-void shoulderServoForward() {
-  pos_shoulder = clamp(pos_shoulder + STEP);
-  pwm.Servo(2, pos_shoulder);
-  Serial.print("Shoulder: "); Serial.println(pos_shoulder);
-}
-
-void shoulderServoBackward() {
-  pos_shoulder = clamp(pos_shoulder - STEP);
-  pwm.Servo(2, pos_shoulder);
-  Serial.print("Shoulder: "); Serial.println(pos_shoulder);
-}
-
-// ----------- ЛОКОТЬ (канал 0) -----------
-void elbowServoForward() {
-  pos_elbow = clamp(pos_elbow + STEP);
-  pwm.Servo(0, pos_elbow);
-  Serial.print("Elbow: "); Serial.println(pos_elbow);
-}
-
-void elbowServoBackward() {
-  pos_elbow = clamp(pos_elbow - STEP);
-  pwm.Servo(0, pos_elbow);
-  Serial.print("Elbow: "); Serial.println(pos_elbow);
-}
-
-// ----------- ЗАПЯСТЬЕ НАКЛОН (канал 8) -----------
-void wristServo1Forward() {
-  pos_wristTlt = clamp(pos_wristTlt + STEP);
-  pwm.Servo(8, pos_wristTlt);
-  Serial.print("Wrist tilt: "); Serial.println(pos_wristTlt);
-}
-
-void wristServo1Backward() {
-  pos_wristTlt = clamp(pos_wristTlt - STEP);
-  pwm.Servo(8, pos_wristTlt);
-  Serial.print("Wrist tilt: "); Serial.println(pos_wristTlt);
-}
-
-// ----------- ЗАПЯСТЬЕ ВРАЩЕНИЕ (канал 4) -----------
-void wristServoCW() {
-  pos_wristRot = clamp(pos_wristRot + STEP);
-  pwm.Servo(4, pos_wristRot);
-  Serial.print("Wrist rot: "); Serial.println(pos_wristRot);
-}
-
-void wristServoCCW() {
-  pos_wristRot = clamp(pos_wristRot - STEP);
-  pwm.Servo(4, pos_wristRot);
-  Serial.print("Wrist rot: "); Serial.println(pos_wristRot);
-}
-
-// ----------- ЗАХВАТ (канал 5) -----------
-void gripperServoForward() {
-  pos_gripper = clamp(pos_gripper + STEP);
-  pwm.Servo(5, pos_gripper);
-  Serial.print("Gripper: "); Serial.println(pos_gripper);
-}
-
-void gripperServoBackward() {
-  pos_gripper = clamp(pos_gripper - STEP);
-  pwm.Servo(5, pos_gripper);
-  Serial.print("Gripper: "); Serial.println(pos_gripper);
 }
